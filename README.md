@@ -36,6 +36,7 @@ Full-stack web application framework that uses Python and MariaDB on the server 
 * [Installation](#installation)
 * [Contributing](#contributing)
 * [Resources](#resources)
+* [Fork Customizations](#fork-customizations)
 * [License](#license)
 
 ## Installation
@@ -61,6 +62,10 @@ Full-stack web application framework that uses Python and MariaDB on the server 
 
 1. [frappeframework.com](https://frappeframework.com) - Official documentation of the Frappe Framework.
 1. [frappe.school](https://frappe.school) - Pick from the various courses by the maintainers or from the community.
+
+## Fork Customizations
+
+When changing fork behavior or reviewing an upstream merge, consult the [customization registry](docs/customizations/README.md) for capabilities, evidence, and verification gaps.
 
 ## License
 This repository has been released under the [MIT License](LICENSE).
