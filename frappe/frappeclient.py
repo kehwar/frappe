@@ -6,7 +6,7 @@ import base64
 import json
 
 import frappe
-from frappe.utils.data import cstr
+from frappe.utils.data import cstr, strip_html
 
 
 class AuthError(Exception):
@@ -332,12 +332,16 @@ class FrappeClient:
 		)
 		return self.post_process(res)
 
-	def post_api(self, method, params=None):
-		if params is None:
-			params = {}
-		res = self.session.post(
-			f"{self.url}/api/method/{method}", params=params, verify=self.verify, headers=self.headers
-		)
+	def post_api(self, method, params=None, json=None):
+		url = f"{self.url}/api/method/{method}"
+
+		if json is not None:
+			headers = {**self.headers, "content-type": "application/json"}
+			res = self.session.post(url, json=json, verify=self.verify, headers=headers)
+		else:
+			res = self.session.post(
+				url, data=self.preprocess(params or {}), verify=self.verify, headers=self.headers
+			)
 		return self.post_process(res)
 
 	def get_request(self, params):
@@ -369,14 +373,22 @@ class FrappeClient:
 			print(response.text)
 			raise
 
-		if rjson and ("exc" in rjson) and rjson["exc"]:
+		if rjson and (rjson.get("exc") or rjson.get("exc_type") or rjson.get("errors")):
+			exception = cstr(rjson.get("exc_type"))  # Only the type is available outside developer mode
 			try:
-				exc = json.loads(rjson["exc"])[0]
-				exc = "FrappeClient Request Failed\n\n" + exc
-			except Exception:
-				exc = rjson["exc"]
+				if rjson.get("exc"):
+					exception = json.loads(rjson["exc"])[0]
+				elif errors := rjson.get("errors"):
+					exception = cstr(errors[0].get("exception") or errors[0].get("type"))
+					if message := errors[0].get("message"):
+						exception += "\n" + strip_html(message)
 
-			raise FrappeException(exc)
+				for message in json.loads(rjson.get("_server_messages") or "[]"):
+					exception += "\n" + strip_html(json.loads(message).get("message", ""))
+			except Exception:
+				pass
+
+			raise FrappeException("FrappeClient Request Failed\n\n" + exception)
 		if "message" in rjson:
 			return rjson["message"]
 		elif "data" in rjson:

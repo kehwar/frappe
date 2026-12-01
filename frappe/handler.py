@@ -40,6 +40,9 @@ ALLOWED_MIMETYPES = (
 	"video/quicktime",
 	"video/mp4",
 	"text/csv",
+	"audio/mp4",
+	"audio/webm",
+	"audio/ogg",
 )
 
 
@@ -99,8 +102,12 @@ def run_server_script(server_script):
 def is_valid_http_method(method):
 	if frappe.flags.in_safe_exec:
 		return
-	
+
 	if not hasattr(frappe.local, "request"):
+		return
+
+	# Skip HTTP method validation when running in a background job
+	if hasattr(frappe.local, "job"):
 		return
 
 	http_method = frappe.local.request.method
@@ -161,6 +168,7 @@ def uploadfile():
 			if frappe.form_dict.get("method"):
 				method = frappe.get_attr(frappe.form_dict.method)
 				is_whitelisted(method)
+				is_valid_http_method(method)
 				ret = method()
 	except Exception:
 		frappe.errprint(frappe.utils.get_traceback())
@@ -176,6 +184,16 @@ def upload_file():
 	if frappe.session.user == "Guest":
 		if frappe.get_system_settings("allow_guests_to_upload_files"):
 			ignore_permissions = True
+			guest_allowed_docs = frappe.get_system_settings("allowed_doctypes_for_guest_uploads")
+			if guest_allowed_docs:
+				target_doctype = frappe.form_dict.doctype
+				allowed_docs = guest_allowed_docs.splitlines()
+				allowed_docs = [doc.strip() for doc in allowed_docs if doc.strip()]
+				if allowed_docs and target_doctype not in allowed_docs:
+					frappe.throw(
+						_("Guests are not allowed to upload files for {0} Doctype").format(target_doctype),
+						frappe.PermissionError,
+					)
 		else:
 			raise frappe.PermissionError
 	else:
@@ -235,6 +253,7 @@ def upload_file():
 	if method:
 		method = frappe.get_attr(method)
 		is_whitelisted(method)
+		is_valid_http_method(method)
 		return method()
 	else:
 		return frappe.get_doc(
@@ -321,6 +340,8 @@ def run_doc_method(method, docs=None, dt=None, dn=None, arg=None, args=None):
 	else:
 		docs = frappe.parse_json(docs)
 		doc = frappe.get_doc(docs)
+		if not doc.is_new() or doc.meta.issingle or frappe.db.exists(doc.doctype, doc.name):
+			frappe.has_permission(doc.doctype, "read", doc.name, throw=True)
 		doc._original_modified = doc.modified
 		doc.check_if_latest()
 

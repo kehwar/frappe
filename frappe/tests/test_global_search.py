@@ -199,9 +199,31 @@ class TestGlobalSearch(FrappeTestCase):
 		global_search.update_global_search_for_all_web_pages()
 		global_search.sync_global_search()
 		frappe.db.commit()
-		results = global_search.web_search("unsubscribe")
-		self.assertTrue("Unsubscribe" in results[0].content)
+		results = global_search.web_search("login")
+		self.assertTrue("login" in results[0].content)
 		results = global_search.web_search(
 			text="unsubscribe", scope='manufacturing" UNION ALL SELECT 1,2,3,4,doctype from __global_search'
 		)
 		self.assertTrue(results == [])
+
+	def test_web_search_bounds(self):
+		from unittest.mock import patch
+
+		with patch.object(frappe.db, "multisql", return_value=[]) as m:
+			global_search.web_search("&".join(["a"] * 50), limit=10**6)
+			self.assertEqual(m.call_count, 1)
+			self.assertLessEqual(m.call_args.kwargs["values"]["limit"], 100)
+
+			m.reset_mock()
+			global_search.web_search("&".join(f"a{i}" for i in range(50)))
+			self.assertLessEqual(m.call_count, 5)
+
+			m.reset_mock()
+			global_search.web_search("a" * 10**5, start=-5)
+			values = m.call_args.kwargs["values"]
+			self.assertEqual(values["start"], 0)
+			self.assertLessEqual(len(m.call_args.args[0]["mariadb"]), 2000)
+
+		rows = [frappe._dict(title=f"t{i}") for i in range(500)]
+		with patch.object(frappe.db, "multisql", return_value=rows):
+			self.assertLessEqual(len(global_search.web_search("a&b&c")), 100)

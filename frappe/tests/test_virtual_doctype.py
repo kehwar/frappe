@@ -55,7 +55,7 @@ class VirtualDoctypeTest(Document):
 	def load_from_db(self):
 		data = self.get_current_data()
 		d = data.get(self.name)
-		super(Document, self).__init__(d)
+		self.init_from_dict(d)
 
 	def db_update(self, *args, **kwargs):
 		# For this example insert and update are same operation,
@@ -68,7 +68,7 @@ class VirtualDoctypeTest(Document):
 		self.update_data(data)
 
 	@staticmethod
-	def get_list(args):
+	def get_list(args=None):
 		data = VirtualDoctypeTest.get_current_data()
 		return [frappe._dict(doc) for name, doc in data.items()]
 
@@ -82,7 +82,7 @@ class VirtualDoctypeTest(Document):
 		return {}
 
 	@staticmethod
-	def get_value(doctype, name, fieldname):
+	def get_value(name, fieldname):
 		"""Custom get_value implementation for virtual doctype"""
 		data = VirtualDoctypeTest.get_current_data()
 		doc = data.get(name)
@@ -186,33 +186,57 @@ class TestVirtualDoctypes(FrappeTestCase):
 		validate_controller(TEST_CHILD_DOCTYPE_NAME)
 
 	def test_get_next_with_virtual_doctype(self):
-		"""Test that get_next works with virtual doctypes that have custom get_value"""
 		from frappe.desk.form.utils import get_next
 
-		# Create multiple documents with known modified times
-		import time
+		doc = frappe.new_doc(doctype=TEST_DOCTYPE_NAME).insert()
+		modified = VirtualDoctypeTest.get_value(doc.name, "modified")
 
-		doc1 = frappe.new_doc(doctype=TEST_DOCTYPE_NAME)
-		doc1.insert()
-		time.sleep(0.1)  # Ensure different modified times
+		for prev, operator, order, result in [(0, "<", "desc", "older"), (1, ">", "asc", "newer")]:
+			with self.subTest(prev=prev), patch.object(
+				VirtualDoctypeTest, "get_list", return_value=[(result,)]
+			) as get_list:
+				self.assertEqual(get_next(TEST_DOCTYPE_NAME, doc.name, prev), result)
+				args = get_list.call_args.args[0]
+				self.assertEqual(args["filters"], [(TEST_DOCTYPE_NAME, "modified", operator, modified)])
+				self.assertEqual(args["order_by"], f"modified {order}")
+				self.assertEqual(args["limit_page_length"], 1)
 
-		doc2 = frappe.new_doc(doctype=TEST_DOCTYPE_NAME)
-		doc2.insert()
-		time.sleep(0.1)
+	def test_guest_cannot_delegate_virtual_doctype_navigation(self):
+		from frappe.desk.form.utils import get_next
 
-		doc3 = frappe.new_doc(doctype=TEST_DOCTYPE_NAME)
-		doc3.insert()
+		doc = frappe.new_doc(doctype=TEST_DOCTYPE_NAME).insert()
+		with self.set_user("Guest"), patch.object(
+			VirtualDoctypeTest, "get_next", create=True
+		) as get_next_doc:
+			self.assertRaises(frappe.PermissionError, get_next, TEST_DOCTYPE_NAME, doc.name, 0)
+			get_next_doc.assert_not_called()
 
-		# Test getting next document
-		# In descending order by modified: doc3 (newest) -> doc2 -> doc1 (oldest)
-		# So "next" from doc2 (going backward in time) should be doc1
-		next_doc = get_next(TEST_DOCTYPE_NAME, doc2.name, prev=0, sort_order="desc", sort_field="modified")
-		
-		if next_doc:
-			self.assertIn(next_doc, [doc1.name, doc3.name])
+	def test_guest_cannot_list_virtual_doctype(self):
+		frappe.get_doc(doctype=TEST_DOCTYPE_NAME).insert()
 
-		# Test getting previous document
-		# "previous" from doc2 (going forward in time) should be doc3
-		prev_doc = get_next(TEST_DOCTYPE_NAME, doc2.name, prev=1, sort_order="desc", sort_field="modified")
-		if prev_doc:
-			self.assertIn(prev_doc, [doc1.name, doc3.name])
+		with self.set_user("Guest"):
+			self.assertRaises(frappe.PermissionError, frappe.get_list, TEST_DOCTYPE_NAME)
+
+	def test_authorized_user_can_list_virtual_doctype(self):
+		doc = frappe.get_doc(doctype=TEST_DOCTYPE_NAME).insert()
+
+		listed_docs = {d.name for d in frappe.get_list(TEST_DOCTYPE_NAME)}
+		self.assertIn(doc.name, listed_docs)
+
+	def test_guest_cannot_delete_virtual_doctype(self):
+		doc = frappe.get_doc(doctype=TEST_DOCTYPE_NAME).insert()
+
+		with self.set_user("Guest"):
+			self.assertRaises(frappe.PermissionError, frappe.delete_doc, doc.doctype, doc.name)
+
+		# document must survive the rejected delete attempt
+		listed_docs = {d.name for d in VirtualDoctypeTest.get_list()}
+		self.assertIn(doc.name, listed_docs)
+
+	def test_authorized_user_can_delete_virtual_doctype(self):
+		doc = frappe.get_doc(doctype=TEST_DOCTYPE_NAME).insert()
+
+		frappe.delete_doc(doc.doctype, doc.name)
+
+		listed_docs = {d.name for d in VirtualDoctypeTest.get_list()}
+		self.assertNotIn(doc.name, listed_docs)

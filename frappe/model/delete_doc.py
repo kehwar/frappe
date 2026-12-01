@@ -13,6 +13,7 @@ from frappe.model.docstatus import DocStatus
 from frappe.model.dynamic_links import get_dynamic_link_map
 from frappe.model.naming import revert_series_if_last
 from frappe.model.utils import is_virtual_doctype
+from frappe.query_builder import DocType
 from frappe.utils.data import get_link_to_form
 from frappe.utils.file_manager import remove_all
 from frappe.utils.global_search import delete_for_document
@@ -50,7 +51,18 @@ def delete_doc(
 
 	for name in names or []:
 		if is_virtual:
-			frappe.get_doc(doctype, name).delete()
+			doc = frappe.get_doc(doctype, name)
+			update_flags(doc, flags, ignore_permissions)
+			check_permission_and_not_submitted(doc)
+
+			from frappe.model.document import Document
+
+			if type(doc).delete == Document.delete:
+				frappe.throw(
+					_("{0} is a Virtual DocType and must implement its own delete() method.").format(doctype)
+				)
+
+			doc.delete()
 			continue
 
 		# already deleted..?
@@ -308,12 +320,11 @@ def _check_if_doc_is_linked(doc, method="Delete"):
 				continue
 
 			if method != "Delete" and (method != "Cancel" or not DocStatus(item.docstatus).is_submitted()):
-				# don't raise exception if not
+				# don't add if not
 				# linked to a non-cancelled doc when deleting or to a submitted doc when cancelling
 				continue
 			elif link_dt == doc.doctype and (item_parent or item.name) == doc.name:
-				# don't raise exception if not
-				# linked to same item or doc having same name as the item
+				# don't add if linked to same item or doc having same name as the item
 				continue
 			else:
 				reference_docname = item_parent or item.name
@@ -326,6 +337,14 @@ def check_if_doc_is_linked(doc, method="Delete"):
 	"""
 	for args in _check_if_doc_is_linked(doc, method=method):
 		raise_link_exists_exception(*args)
+
+
+def get_linked_docs(doc, method="Delete") -> list[dict]:
+	"""Return a list of documents statically linked to the given document."""
+	return [
+		{"doc": doc.name, "reference_doctype": reference_doctype, "reference_docname": reference_docname}
+		for _, reference_doctype, reference_docname, _ in _check_if_doc_is_linked(doc, method)
+	]
 
 
 def _check_if_doc_is_dynamically_linked(doc, method="Delete"):
@@ -359,13 +378,19 @@ def _check_if_doc_is_dynamically_linked(doc, method="Delete"):
 				yield (doc, df.parent, df.parent, "")
 		else:
 			# dynamic link in table
-			df["table"] = ", `parent`, `parenttype`, `idx`" if meta.istable else ""
-			for refdoc in frappe.db.sql(
-				"""select `name`, `docstatus` {table} from `tab{parent}` where
-				`{options}`=%s and `{fieldname}`=%s""".format(**df),
-				(doc.doctype, doc.name),
-				as_dict=True,
-			):
+			RefDoc = DocType(df.parent)
+			fields = [RefDoc.name, RefDoc.docstatus]
+			if meta.istable:
+				fields.extend([RefDoc.parent, RefDoc.parenttype, RefDoc.idx])
+			query = (
+				frappe.qb.from_(RefDoc)
+				.select(*fields)
+				.where(RefDoc[df.options] == doc.doctype)
+				.where(RefDoc[df.fieldname] == doc.name)
+			)
+			if df.parent == "Submission Queue" and method == "Delete":
+				query = query.where(RefDoc.status == "Queued")
+			for refdoc in query.run(as_dict=True):
 				# linked to an non-cancelled doc when deleting
 				# or linked to a submitted doc when cancelling
 				if (method == "Delete" and not DocStatus(refdoc.docstatus).is_cancelled()) or (
@@ -391,6 +416,21 @@ def check_if_doc_is_dynamically_linked(doc, method="Delete"):
 		raise_link_exists_exception(*args)
 
 
+def get_dynamic_linked_docs(doc, method="Delete") -> list[dict]:
+	"""Return a list of documents dynamically linked to the given document."""
+	return [
+		{
+			"doc": doc.name,
+			"reference_doctype": reference_doctype,
+			"reference_docname": reference_docname,
+			"at_position": at_position,
+		}
+		for _, reference_doctype, reference_docname, at_position in _check_if_doc_is_dynamically_linked(
+			doc, method
+		)
+	]
+
+
 def raise_link_exists_exception(doc, reference_doctype, reference_docname, row=""):
 	doc_link = get_link_to_form(doc.doctype, doc.name, doc.name)
 	reference_link = get_link_to_form(reference_doctype, reference_docname, reference_docname)
@@ -408,6 +448,7 @@ def raise_link_exists_exception(doc, reference_doctype, reference_docname, row="
 
 
 def delete_dynamic_links(doctype, name):
+	delete_references("Submission Queue", doctype, name, "ref_doctype", "ref_docname")
 	delete_references("ToDo", doctype, name, "reference_type")
 	delete_references("Email Unsubscribe", doctype, name)
 	delete_references("DocShare", doctype, name, "share_doctype", "share_name")

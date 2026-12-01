@@ -10,6 +10,7 @@ import frappe.desk.form.meta
 from frappe import _
 from frappe.core.doctype.file.utils import extract_images_from_html
 from frappe.desk.form.document_follow import follow_document
+from frappe.query_builder.functions import IfNull
 
 if TYPE_CHECKING:
 	from frappe.core.doctype.comment.comment import Comment
@@ -36,8 +37,8 @@ def add_comment(
 			"comment_type": "Comment",
 			"reference_doctype": reference_doctype,
 			"reference_name": reference_name,
-			"comment_email": comment_email,
-			"comment_by": comment_by,
+			"comment_email": frappe.session.user,
+			"comment_by": frappe.utils.get_fullname(),
 			"content": extract_images_from_html(reference_doc, content, is_private=True),
 		}
 	)
@@ -50,7 +51,7 @@ def add_comment(
 
 
 @frappe.whitelist()
-def update_comment(name, content):
+def update_comment(name: str | int, content: str):
 	"""allow only owner to update comment"""
 	doc = frappe.get_doc("Comment", name)
 
@@ -87,8 +88,10 @@ def get_next(
 	sort_order: str = "desc",
 	sort_field: str = "modified",
 ):
-	from frappe.model.base_document import get_controller
+	from frappe.model.db_query import DatabaseQuery
+	from frappe.model.document import get_controller
 	from frappe.model.utils import is_virtual_doctype
+	from frappe.types.filter import Filters
 
 	prev = int(prev)
 	if not filters:
@@ -96,46 +99,48 @@ def get_next(
 	if isinstance(filters, str):
 		filters = json.loads(filters)
 
-	# Check if doctype is virtual
-	is_virtual = is_virtual_doctype(doctype)
-	if is_virtual:
+	descending = prev == (sort_order.lower() == "asc")
+	if is_virtual_doctype(doctype):
+		DatabaseQuery(doctype).check_read_permission(doctype)
 		controller = get_controller(doctype)
-		# If controller has a custom get_next method, use it
-		if hasattr(controller, "get_next") and callable(getattr(controller, "get_next", None)):
-			return controller.get_next(doctype, value, prev, filters, sort_order, sort_field)
-		
-		# Otherwise, use the get_value method to fetch the current sort value
-		if hasattr(controller, "get_value") and callable(getattr(controller, "get_value", None)):
-			current_sort_value = controller.get_value(value, sort_field)
-		else:
+		if callable(get_next_doc := getattr(controller, "get_next", None)):
+			return get_next_doc(doctype, value, prev, filters, sort_order, sort_field)
+
+		get_value = getattr(controller, "get_value", None)
+		if not callable(get_value):
 			frappe.throw(_("Virtual doctype must have a get_value method to use get_next"))
-		condition = "<" if prev else ">"
-		filters.append([doctype, sort_field, condition, current_sort_value])
-		
+
+		navigation_filters = Filters(filters, doctype=doctype)
+		navigation_filters.append(
+			[doctype, sort_field, "<" if descending else ">", get_value(value, sort_field)]
+		)
+		order = "desc" if descending else "asc"
 		res = frappe.get_list(
 			doctype,
 			fields=["name"],
-			filters=filters,
-			order_by=f"{sort_field} {sort_order}",
-			limit_start=0,
+			filters=navigation_filters,
+			order_by=f"{sort_field} {order}",
 			limit_page_length=1,
 			as_list=True,
 		)
-		
 		if res:
 			return res[0][0]
-		
+
 		frappe.msgprint(_("No further records"))
 		return None
 
-	# For regular doctypes, use the query builder for better performance
 	table = frappe.qb.DocType(doctype)
-	sort_column = table[sort_field]
 	name_column = table.name
 	current_sort_value = frappe.db.get_value(doctype, value, sort_field)
+	fallback = _sort_field_fallback(doctype, sort_field)
+	if fallback is not None:
+		sort_column = IfNull(table[sort_field], fallback)
+		if current_sort_value is None:
+			current_sort_value = fallback
+	else:
+		sort_column = table[sort_field]
 
-	is_ascending = sort_order.lower() == "asc"
-	if prev == is_ascending:
+	if descending:
 		composite_condition = (sort_column < current_sort_value) | (
 			(sort_column == current_sort_value) & (name_column < value)
 		)
@@ -159,6 +164,23 @@ def get_next(
 
 	frappe.msgprint(_("No further records"))
 	return None
+
+
+def _sort_field_fallback(doctype: str, fieldname: str):
+	if fieldname in ("name", "modified", "creation", "modified_by", "owner", "idx", "docstatus"):
+		return None
+	df = frappe.get_meta(doctype).get_field(fieldname)
+	if df is None:
+		return ""
+	if df.fieldtype in ("Check", "Float", "Int", "Currency", "Percent"):
+		return None
+	if getattr(df, "not_nullable", False):
+		return None
+	if df.fieldtype in ("Date", "Datetime"):
+		return "0001-01-01"
+	if df.fieldtype == "Time":
+		return "00:00:00"
+	return ""
 
 
 def get_pdf_link(doctype, docname, print_format="Standard", no_letterhead=0):

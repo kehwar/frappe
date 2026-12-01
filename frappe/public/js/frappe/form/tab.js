@@ -26,6 +26,7 @@ export default class Tab {
 				<button class="nav-link ${this.df.active ? "active" : ""}" id="${id}-tab"
 					data-toggle="tab"
 					data-fieldname="${this.df.fieldname}"
+					data-target="#${id}"
 					type="button"
 					role="tab"
 					aria-controls="${id}">
@@ -87,6 +88,13 @@ export default class Tab {
 	}
 
 	set_active() {
+		if (!this.layout?.is_child_table) {
+			this.tab_link.find(".nav-link").tab("show");
+			this.wrapper.addClass("show");
+			this.frm?.set_active_tab?.(this);
+			return;
+		}
+
 		// Deactivate all other tabs first
 		if (this.layout?.tabs) {
 			this.layout.tabs.forEach((tab) => {
@@ -101,12 +109,7 @@ export default class Tab {
 		this.tab_link.find(".nav-link").addClass("active");
 		this.wrapper.addClass("show active");
 
-		// Notify the appropriate form about tab change
-		if (this.layout?.grid_row_form) {
-			this.layout.grid_row_form.set_active_tab?.(this);
-		} else {
-			this.frm?.set_active_tab?.(this);
-		}
+		this.layout.grid_row_form?.set_active_tab(this);
 	}
 
 	is_active() {
@@ -118,10 +121,15 @@ export default class Tab {
 	}
 
 	setup_listeners() {
-		// Click handler for tab switching - works for both regular and child table forms
-		this.tab_link.find(".nav-link").on("click", (e) => {
-			e.preventDefault();
-			this.set_active();
-		});
+		const link = this.tab_link.find(".nav-link");
+		if (this.layout?.is_child_table) {
+			link.on("click", (e) => {
+				e.preventDefault();
+				e.stopPropagation();
+				this.set_active();
+			});
+		} else {
+			link.on("shown.bs.tab", () => this.frm?.set_active_tab?.(this));
+		}
 	}
 }

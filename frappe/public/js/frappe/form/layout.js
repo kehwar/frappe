@@ -431,33 +431,19 @@ frappe.ui.form.Layout = class Layout {
 	}
 
 	set_tab_as_active() {
-		// For child tables (grid row forms), always activate first visible tab
 		if (this.is_child_table) {
-			if (this.tabs.length) {
-				let first_visible_tab = this.tabs.find((tab) => !tab.is_hidden());
-				if (first_visible_tab && !first_visible_tab.is_active()) {
-					first_visible_tab.set_active();
-				}
+			const active_tab = this.grid_row_form?.active_tab;
+			if (!this.tabs.includes(active_tab) || active_tab.is_hidden()) {
+				this.tabs.find((tab) => !tab.is_hidden())?.set_active();
 			}
 			return;
 		}
 
-		// Set active tab based on hash (for regular forms only)
-		const tab_from_hash = window.location.hash.replace("#", "");
-		const tab = this.tabs.find((tab) => tab.df.fieldname === tab_from_hash);
-		if (tab) {
-			tab.set_active();
-			return;
-		}
-
-		let frm_active_tab = this.frm?.get_active_tab?.();
-		if (frm_active_tab) {
-			frm_active_tab.set_active();
-		} else if (this.tabs.length) {
-			// set first tab as active when opening for first time, or new doc
-			let first_visible_tab = this.tabs.find((tab) => !tab.is_hidden());
-			first_visible_tab && first_visible_tab.set_active();
-		}
+		const visible_tabs = this.tabs.filter((tab) => !tab.is_hidden());
+		const tab_from_hash = window.location.hash.slice(1);
+		const linked_tab = visible_tabs.find((tab) => tab.df.fieldname === tab_from_hash);
+		const active_tab = this.frm?.get_active_tab?.();
+		(linked_tab || (visible_tabs.includes(active_tab) ? active_tab : visible_tabs[0]))?.set_active();
 	}
 
 	refresh_fields(fields) {
@@ -493,7 +479,7 @@ frappe.ui.form.Layout = class Layout {
 					collapse = !this.evaluate_depends_on_value(df.collapsible_depends_on);
 				}
 
-				if (collapse && section.has_missing_mandatory()) {
+				if (collapse && (section.has_missing_mandatory() || section.expanded_by_user)) {
 					collapse = false;
 				}
 
