@@ -101,6 +101,8 @@ def update_last_known_versions():
 def get_versions():
 	"""Get versions of all installed apps.
 
+	For System Managers, include the full Git commit, or null if unavailable.
+
 	Example:
 
 	        {
@@ -110,6 +112,7 @@ def get_versions():
 	                }
 	        }"""
 	versions = {}
+	include_commit = "System Manager" in frappe.get_roles()
 	for app in frappe.get_installed_apps(_ensure_on_bench=True):
 		app_hooks = frappe.get_hooks(app_name=app)
 		versions[app] = {
@@ -117,6 +120,8 @@ def get_versions():
 			"description": app_hooks.get("app_description")[0],
 			"branch": get_app_branch(app),
 		}
+		if include_commit:
+			versions[app]["commit"] = get_app_last_commit_ref(app, short=False) or None
 
 		if versions[app]["branch"] != "master":
 			branch_version = app_hooks.get("{}_version".format(versions[app]["branch"]))
@@ -148,11 +153,19 @@ def get_app_branch(app):
 		return ""
 
 
-def get_app_last_commit_ref(app):
+def get_app_last_commit_ref(app, *, short=True):
+	app_path = f"../apps/{app}"
+	# A source archive has no Git metadata. Do not report a parent repository's commit.
+	if not short and not os.path.exists(os.path.join(app_path, ".git")):
+		return ""
+
+	args = ["git", "-C", app_path, "rev-parse"]
+	if short:
+		args.append("--short=7")
 	try:
 		with open(os.devnull, "wb") as null_stream:
 			result = subprocess.check_output(
-				["git", "-C", f"../apps/{app}", "rev-parse", "--short=7", "HEAD"],
+				[*args, "HEAD"],
 				shell=False,
 				stdin=null_stream,
 				stderr=null_stream,
